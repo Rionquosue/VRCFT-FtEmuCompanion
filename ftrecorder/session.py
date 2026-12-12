@@ -1,12 +1,12 @@
-"""One recording of the Recorder: every avatar parameter VRChat sends over OSC (found through OSCQuery), into a working
-file next to the output, combined into one .mkv when stopped."""
+"""One recording of the Recorder: every avatar parameter VRChat sends over OSC (found through OSCQuery), and the
+full-body track from SteamVR when it runs, into working files next to the output, combined into one .mkv when stopped."""
 
 from __future__ import annotations
 
 import datetime
 import os
 
-from . import captions, matroska, vrchat
+from . import captions, matroska, tracking, vrchat
 from . import ffmpeg as ff
 from .recording import Recording, RecordingWriter
 
@@ -30,7 +30,7 @@ def output_name(folder: str, when: datetime.datetime) -> str:
     number = 1
     while True:
         path = os.path.join(folder, name + ("" if number == 1 else " (%d)" % number) + ".mkv")
-        if not any(os.path.exists(p) for p in (path, _data(path))):
+        if not any(os.path.exists(p) for p in (path, _data(path), tracking.working_file(path))):
             return path
         number += 1
 
@@ -49,6 +49,7 @@ class Session:
         self.data = _data(self.output)
         self.writer = None
         self.listener = None
+        self.track = None
 
     @staticmethod
     def start(settings: Settings, log) -> "Session":
@@ -73,28 +74,39 @@ class Session:
         self.listener = vrchat.Listener(lambda: self.writer.now, self.writer.write_parameter, self.log, kept=None)
         self.log("Recording the avatar parameters VRChat sends (OSC must be on in VRChat)." if self.listener.discoverable
                  else "VRChat cannot find the Recorder: multicast DNS is unavailable.")
+        self.track = tracking.Track.start(self.output, lambda: self.writer.now, self.log)
         self.log("Recording to " + self.output)
 
     def status(self) -> str:
         """The count so far, for the window's status line."""
         listener = self.listener
-        return "Recording: %d VRChat values" % (listener.received if listener is not None else 0)
+        track = self.track
+        return "Recording: %d VRChat values" % (listener.received if listener is not None else 0) + (
+            ", %d body frames" % track.frames if track is not None else "")
 
     def stop(self) -> None:
         """Stops recording and writes the .mkv; the working file is deleted once it is written. Blocks (ffmpeg).
         Raises RuntimeError, keeping the working file, when the .mkv cannot be written."""
+        frames = self.track.frames if self.track is not None else 0
         self._close()
+        body = tracking.working_file(self.output)
         self.log("Writing " + self.output)
         try:
             text = captions.build(Recording.load(self.data))
-            matroska.write_recording(self.settings.ffmpeg, self.data, text, self.output)
+            matroska.write_recording(self.settings.ffmpeg, self.data, text, self.output, body if frames > 0 else None)
         except (RuntimeError, OSError, ValueError) as error:
-            raise RuntimeError("%s The recording is kept in %s." % (error, self.data)) from error
+            kept = self.data + (" and " + body if os.path.exists(body) else "")
+            raise RuntimeError("%s The recording is kept in %s." % (error, kept)) from error
         os.remove(self.data)
+        if os.path.exists(body):
+            os.remove(body)
         self.log("Saved " + self.output)
 
-    # The listener is stopped before the writer it writes to is closed.
+    # The listener and the track are stopped before the writer whose clock they use is closed.
     def _close(self):
+        if self.track is not None:
+            self.track.close()
+            self.track = None
         if self.listener is not None:
             self.listener.close()
             self.listener = None
@@ -112,7 +124,10 @@ class Session:
 #   Session.start(settings, log)  Folder checked, then ffmpeg (FfmpegNotFound), then VRChat (vrchat.is_running;
 #                            VRChatNotRunning); nothing is made when one fails. Then vrchat.Listener with kept=None:
 #                            every /avatar/parameters/ value VRChat sends, as parameter entries in the working file
-#                            NAME.mkv.recording.ftrec.jsonl.
-#   Session.status()         The VRChat values recorded.
-#   Session.stop()           Closes the listener and writer, writes the .mkv (matroska.write_recording: viseme captions
-#                            from Viseme and Voice, the recording attached), deletes the working file; RuntimeError keeps it.
+#                            NAME.mkv.recording.ftrec.jsonl. Then tracking.Track.start: the full-body track from
+#                            SteamVR (Windows, SteamVR running; otherwise logged and none) in
+#                            NAME.mkv.recording.fbtrack.json, on the same clock.
+#   Session.status()         The VRChat values recorded, and the body frames while there is a track.
+#   Session.stop()           Closes the track, listener and writer, writes the .mkv (matroska.write_recording: viseme
+#                            captions from Viseme and Voice, the recording attached, and body.fbtrack.json attached
+#                            second when the track has frames), deletes the working files; RuntimeError keeps them.

@@ -1,5 +1,6 @@
 """The one-file form of a recording: a Matroska (.mkv) file with the picture and audio (Opus) when there are any, the
-visemes as a subtitle track, and the whole recording (.ftrec.jsonl) attached. Written and read through the user's ffmpeg."""
+visemes as a subtitle track, the whole recording (.ftrec.jsonl) attached, and for the Recorder the full-body track
+(body.fbtrack.json) attached second. Written and read through the user's ffmpeg."""
 
 from __future__ import annotations
 
@@ -10,6 +11,8 @@ from . import ffmpeg as ff
 
 ATTACHMENT_NAME = "recording.ftrec.jsonl"
 ATTACHMENT_TYPE = "application/x-ndjson"
+TRACK_NAME = "body.fbtrack.json"
+TRACK_TYPE = "application/json"
 _MAGIC = b"\x1a\x45\xdf\xa3"
 
 
@@ -19,10 +22,10 @@ def is_matroska(path: str) -> bool:
         return file.read(4) == _MAGIC
 
 
-def write_recording(ffmpeg: str | None, recording: str, captions: str | None, output: str) -> None:
-    """A recording with SRT captions (None for none) and no picture or sound. Raises RuntimeError with ffmpeg's error
-    on failure."""
-    _write(ffmpeg, recording, [], False, False, "48k", captions, output)
+def write_recording(ffmpeg: str | None, recording: str, captions: str | None, output: str, track: str | None = None) -> None:
+    """A recording with SRT captions (None for none), the full-body track attached second (None for none), and no
+    picture or sound. Raises RuntimeError with ffmpeg's error on failure."""
+    _write(ffmpeg, recording, [], False, False, "48k", captions, output, track)
 
 
 def write_with_video(ffmpeg: str | None, recording: str, video: str, captions: str | None, output: str) -> None:
@@ -33,7 +36,7 @@ def write_with_video(ffmpeg: str | None, recording: str, video: str, captions: s
     _write(ffmpeg, recording, ["-i", video], True, code == 0, "96k", captions, output)
 
 
-def _write(ffmpeg, recording, media, has_video, has_audio, bitrate, captions, output) -> None:
+def _write(ffmpeg, recording, media, has_video, has_audio, bitrate, captions, output, track=None) -> None:
     arguments = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
     inputs = 0
     media_index = caption_index = -1
@@ -61,6 +64,8 @@ def _write(ffmpeg, recording, media, has_video, has_audio, bitrate, captions, ou
         if caption_index >= 0:
             arguments += ["-map", "%d:s" % caption_index, "-c:s", "srt", "-metadata:s:s:0", "title=Visemes"]
         arguments += ["-attach", recording, "-metadata:s:t:0", "mimetype=" + ATTACHMENT_TYPE, "-metadata:s:t:0", "filename=" + ATTACHMENT_NAME]
+        if track:
+            arguments += ["-attach", track, "-metadata:s:t:1", "mimetype=" + TRACK_TYPE, "-metadata:s:t:1", "filename=" + TRACK_NAME]
         arguments += ["-f", "matroska", output]
         code, errors = ff.run(ffmpeg, arguments, 3600)
         if code != 0:
@@ -86,8 +91,9 @@ def extract_recording(ffmpeg: str | None, mkv: str) -> str:
 # ============================================================================
 #
 # matroska (this file)     One-file recordings (.mkv) through the user's ffmpeg.
-#   write_recording(ffmpeg, recording, captions, output)  An SRT subtitle track titled "Visemes" and the recording attached
-#                            as recording.ftrec.jsonl (application/x-ndjson). For the Recorder. With no video, audio or
+#   write_recording(ffmpeg, recording, captions, output, track)  An SRT subtitle track titled "Visemes", the recording
+#                            attached as recording.ftrec.jsonl (application/x-ndjson) and, when given, the full-body track
+#                            attached second as body.fbtrack.json (application/json). For the Recorder. With no video, audio or
 #                            captions, 20 ms of silence is the track (a Matroska file needs one).
 #   write_with_video(ffmpeg, recording, video, captions, output)  The video's first video track copied, its first audio
 #                            track (checked first) as Opus 96 kb/s. For process.

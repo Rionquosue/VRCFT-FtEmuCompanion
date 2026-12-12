@@ -3,7 +3,7 @@
 Companion to RiryTools FTEmulator: a VRCFaceTracking module, a Recorder app and a command-line app that record face tracking and visemes, and turn recorded videos into face tracking and visemes. The Unity side (FTEmulator) is the `com.riry.ftemulator` package in the [RiryTools VPM listing](https://rionquosue.github.io/rirytools_vpm/).
 
 - **Module** (`RiryTools FTRecorder`): feeds VRCFaceTracking from a recording, a video file, a webcam or the Babble app, and records everything it sends.
-- **Recorder** (`Recorder.pyw`, Python): a window that records every avatar parameter VRChat sends over OSC (found through OSCQuery), whatever sends the face tracking to VRChat. It can start with SteamVR.
+- **Recorder** (`Recorder.pyw`, Python): a window that records every avatar parameter VRChat sends over OSC (found through OSCQuery), whatever sends the face tracking to VRChat, and the full-body track (headset, controllers, trackers) while SteamVR runs. It can start with SteamVR.
 - **Companion app** (`python -m ftrecorder`, Python): processes videos and replays recordings, from the command line.
 
 ## Downloads
@@ -61,7 +61,7 @@ Video and webcam run MediaPipe's face models (bundled) for the whole face; a Bab
 
 Open it by double-clicking `Recorder.pyw` (Windows), or with `python Recorder.pyw` or `python -m ftrecorder recorder` from this folder. Turn OSC on in VRChat. Nothing sits between your tracking and VRChat: VRCFaceTracking, BoltOn or any other app sends to VRChat as usual (VRCFaceTracking on its default port, `9000`).
 
-**Start recording** checks for ffmpeg, then for VRChat: when ffmpeg is not found it shows an "FFmpeg not found" popup, and when VRChat is not running a "VRChat is not running!" popup, and does nothing else. Otherwise the Recorder announces itself over OSCQuery; VRChat finds it and sends it every avatar parameter as it changes (face tracking, eyes, `Viseme`, `Voice` and the avatar's own), and each is recorded with its time. These are the values VRChat holds for the current avatar, from whichever apps set them. It records until **Stop and save**, keeping the values next to the output (`NAME.mkv.recording.ftrec.jsonl`) so a crash keeps them; on stop they go into one Matroska file and the working file is deleted. If writing the `.mkv` fails, it is kept and the log says where. Closing the window while recording stops and saves first.
+**Start recording** checks for ffmpeg, then for VRChat: when ffmpeg is not found it shows an "FFmpeg not found" popup, and when VRChat is not running a "VRChat is not running!" popup, and does nothing else. Otherwise the Recorder announces itself over OSCQuery; VRChat finds it and sends it every avatar parameter as it changes (face tracking, eyes, `Viseme`, `Voice` and the avatar's own), and each is recorded with its time. These are the values VRChat holds for the current avatar, from whichever apps set them. While SteamVR runs (Windows), it also records the full-body track: the headset, both controllers and every generic tracker, read from SteamVR as a background application (it never starts SteamVR) 60 times a second in SteamVR's standing space, on the same clock as the values. Without SteamVR the log says so and only the values are recorded. It records until **Stop and save**, keeping the values next to the output (`NAME.mkv.recording.ftrec.jsonl`, and the track in `NAME.mkv.recording.fbtrack.json`) so a crash keeps them; on stop they go into one Matroska file and the working files are deleted. If writing the `.mkv` fails, it is kept and the log says where. Closing the window while recording stops and saves first.
 
 | Field | Default | Use |
 |---|---|---|
@@ -69,7 +69,7 @@ Open it by double-clicking `Recorder.pyw` (Windows), or with `python Recorder.py
 | ffmpeg | `ffmpeg` | ffmpeg's path. |
 | Start with SteamVR | off | SteamVR opens the Recorder when it starts (recording still waits for Start recording). |
 
-The log shows what is happening and every error; while recording, the line next to the button counts the VRChat values recorded.
+The log shows what is happening and every error (including each tracked device as it is found); while recording, the line next to the button counts the VRChat values recorded, and the body frames while there is a track.
 
 **Start with SteamVR** (Windows) registers the Recorder with SteamVR as an overlay application (`%LocalAppData%\RiryTools\FTRecorder\RiryTools.FTRecorder.Recorder.vrmanifest`, which starts `Recorder.pyw` with the Python that ticked the box, so tick it again after moving this folder or changing Python) and turns on its auto-launch; unticking turns auto-launch off and unregisters it. It uses Valve's `openvr_api.dll`, included in `ThirdParty/OpenVR`. Ticking or unticking starts SteamVR's server if SteamVR is not running. The box shows SteamVR's own setting while SteamVR runs; otherwise it shows whether the manifest is there.
 
@@ -109,7 +109,7 @@ Sends recorded OSC packets, VRChat parameters and visemes to `127.0.0.1:PORT` at
 | | Records |
 |---|---|
 | **Module** (`record` setting) | Face tracking: Unified Expressions and eyes <br> Only from the module's own source (playback, video, webcam, Babble app) <br> As VRCFaceTracking receives it, before calibration, for any avatar <br> One `.mkv` with the recording attached |
-| **Application** (Recorder) | Every avatar parameter VRChat sends over OSC: face tracking, eyes, `Viseme`, `Voice` and the avatar's own <br> From any app that sends to VRChat (VRCFaceTracking, BoltOn, others) <br> As VRChat holds them, for the current avatar <br> Needs VRChat running <br> One `.mkv` with the recording attached |
+| **Application** (Recorder) | Every avatar parameter VRChat sends over OSC: face tracking, eyes, `Viseme`, `Voice` and the avatar's own <br> From any app that sends to VRChat (VRCFaceTracking, BoltOn, others) <br> As VRChat holds them, for the current avatar <br> Needs VRChat running <br> The full-body track from SteamVR when it runs (Windows) <br> One `.mkv` with the recording attached, and the track attached second |
 
 ## Recordings
 
@@ -119,6 +119,7 @@ The Recorder and `process` write `.mkv` (Matroska), one file with:
 - **Video:** for `process`, the video's picture, copied unchanged.
 - **Subtitles ("Visemes"):** one caption per change, holding the viseme's index and name, Voice, and the 15 weights when OVRLipSync or the classifier made them. Any player that shows subtitles (VLC, mpv) shows them with the audio.
 - **Attachment `recording.ftrec.jsonl`:** the whole recording, in the format below. `ffmpeg -dump_attachment:t:0 recording.ftrec.jsonl -i session.mkv -t 0 -f null -` copies it out.
+- **Attachment `body.fbtrack.json`** (Recorder, when SteamVR ran): the full-body track, in the format below. `ffmpeg -dump_attachment:m:filename:body.fbtrack.json body.fbtrack.json -i session.mkv -t 0 -f null -` copies it out. FTEmulator's FBT emulation plays it.
 
 The module's `record` setting writes `.mkv` too, holding only the attached recording (and 20 ms of silence, the track a Matroska file needs).
 
@@ -128,6 +129,8 @@ The module's `record` setting writes `.mkv` too, holding only the attached recor
 - `{"t":..,"osc":"<base64>"}`: one OSC packet, unchanged (Recorder recordings made before it recorded through OSCQuery).
 - `{"t":..,"param":NAME,"i":n}` / `"f":v` / `"b":true|false`: one avatar parameter VRChat sent, named without `/avatar/parameters/` (every parameter for the Recorder; `Viseme` and `Voice` for `process` with VRChat running).
 - `{"t":..,"viseme":n,"voice":v,"weights":[15]}`: a viseme made by OVRLipSync or the classifier, in VRChat's viseme order (sil, PP, FF, TH, DD, kk, CH, SS, nn, RR, aa, E, ih, oh, ou).
+
+`body.fbtrack.json`: one JSON object. `format` (`RiryTools.FBTrack`), `version`, `created`, `universe` (`standing`), `axes` (`openvr`: right-handed, metres, -Z forward), `rate` (60), then `frames` (one per line): `{"t":..,"p":{"slot":[px,py,pz,qx,qy,qz,qw]}}` with `t` on the same clock as the recording's entries and only the devices with a valid pose; and last `devices`, where a slot is a device's place: `{"index":n,"class":"hmd"|"controller"|"tracker","serial":..,"type":..}` (`type` is SteamVR's controller type), with `"role":"left"|"right"` for controllers.
 
 ## Licences
 

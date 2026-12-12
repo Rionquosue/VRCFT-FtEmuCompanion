@@ -7,19 +7,23 @@ import ctypes
 import json
 import os
 import sys
+import threading
 
 APP_KEY = "riry.rirytools.ftrecorder.recorder"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LAUNCHER = os.path.join(ROOT, "Recorder.pyw")
 LIBRARY = os.path.join(ROOT, "ThirdParty", "OpenVR", "openvr_api.dll")
 _INTERFACE = b"FnTable:IVRApplications_008"
-_BACKGROUND = 3        # EVRApplicationType: does not start SteamVR
+BACKGROUND = 3         # EVRApplicationType: does not start SteamVR
 _UTILITY = 4           # EVRApplicationType: settings access, no hardware
 _NO_SERVER_FOR_BACKGROUND_APP = 121
 # IVRApplications_008's function table, in openvr.h's order.
 _ADD_MANIFEST, _REMOVE_MANIFEST, _ERROR_NAME, _SET_AUTO_LAUNCH, _GET_AUTO_LAUNCH = 0, 1, 13, 17, 18
 
 _library = None
+# OpenVR is started once per process: the Recorder's full-body track and these settings share it.
+_count = 0
+_gate = threading.Lock()
 
 
 def manifest_path() -> str:
@@ -30,7 +34,7 @@ def manifest_path() -> str:
 
 def is_auto_launch() -> bool | None:
     """Whether SteamVR starts the Recorder; None when SteamVR is not running (it is not started to find out)."""
-    table = _open(_BACKGROUND)
+    table = _open(BACKGROUND)
     if table is None:
         return None
     try:
@@ -88,37 +92,63 @@ def _write_manifest() -> None:
 
 
 def _open(kind: int):
-    """VR_InitInternal2 and the IVRApplications function table; None for a Background start without SteamVR."""
-    global _library
+    """The IVRApplications function table; None for a Background start without SteamVR."""
     if os.name != "nt":
         raise RuntimeError("Starting with SteamVR is for Windows.")
-    if _library is None:
-        try:
-            _library = ctypes.CDLL(LIBRARY)
-        except OSError as error:
-            raise RuntimeError("openvr_api.dll could not be loaded from %s: %s" % (LIBRARY, error)) from error
-        _library.VR_InitInternal2.restype = ctypes.c_uint32
-        _library.VR_InitInternal2.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_char_p]
-        _library.VR_GetGenericInterface.restype = ctypes.c_void_p
-        _library.VR_GetGenericInterface.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)]
-        _library.VR_GetVRInitErrorAsEnglishDescription.restype = ctypes.c_char_p
-        _library.VR_GetVRInitErrorAsEnglishDescription.argtypes = [ctypes.c_int]
-        _library.VR_ShutdownInternal.restype = None
-    error = ctypes.c_int(0)
-    _library.VR_InitInternal2(ctypes.byref(error), kind, b"")
-    if error.value == _NO_SERVER_FOR_BACKGROUND_APP:
-        return None
-    if error.value != 0:
-        raise RuntimeError("SteamVR could not be reached: %s." % _init_error(error.value))
-    table = _library.VR_GetGenericInterface(_INTERFACE, ctypes.byref(error))
-    if error.value != 0 or not table:
-        _shutdown()
-        raise RuntimeError("SteamVR's application settings are unavailable: %s." % _init_error(error.value))
-    return ctypes.cast(table, ctypes.POINTER(ctypes.c_void_p))
+    return acquire(kind, _INTERFACE)
+
+
+def acquire(kind: int, interface: bytes):
+    """Starts OpenVR as kind unless it is already started, and returns interface's function table; None for a Background
+    start without SteamVR. Each table returned is released with release()."""
+    global _count
+    with _gate:
+        _load()
+        if _count == 0:
+            error = ctypes.c_int(0)
+            _library.VR_InitInternal2(ctypes.byref(error), kind, b"")
+            if error.value == _NO_SERVER_FOR_BACKGROUND_APP:
+                return None
+            if error.value != 0:
+                raise RuntimeError("SteamVR could not be reached: %s." % _init_error(error.value))
+        error = ctypes.c_int(0)
+        table = _library.VR_GetGenericInterface(interface, ctypes.byref(error))
+        if error.value != 0 or not table:
+            if _count == 0:
+                _library.VR_ShutdownInternal()
+            raise RuntimeError("SteamVR's %s is unavailable: %s." % (interface.decode().split(":")[-1], _init_error(error.value)))
+        _count += 1
+        return ctypes.cast(table, ctypes.POINTER(ctypes.c_void_p))
+
+
+def release() -> None:
+    """Gives back a table from acquire; OpenVR is shut down with the last one."""
+    global _count
+    with _gate:
+        _count -= 1
+        if _count == 0:
+            _library.VR_ShutdownInternal()
+
+
+def _load() -> None:
+    global _library
+    if _library is not None:
+        return
+    try:
+        _library = ctypes.CDLL(LIBRARY)
+    except OSError as error:
+        raise RuntimeError("openvr_api.dll could not be loaded from %s: %s" % (LIBRARY, error)) from error
+    _library.VR_InitInternal2.restype = ctypes.c_uint32
+    _library.VR_InitInternal2.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_char_p]
+    _library.VR_GetGenericInterface.restype = ctypes.c_void_p
+    _library.VR_GetGenericInterface.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)]
+    _library.VR_GetVRInitErrorAsEnglishDescription.restype = ctypes.c_char_p
+    _library.VR_GetVRInitErrorAsEnglishDescription.argtypes = [ctypes.c_int]
+    _library.VR_ShutdownInternal.restype = None
 
 
 def _shutdown() -> None:
-    _library.VR_ShutdownInternal()
+    release()
 
 
 def _init_error(error: int) -> str:
@@ -142,6 +172,9 @@ def _check(table, error: int, what: str) -> None:
 #                            application (is_dashboard_overlay) launching the compiled .exe, or, from source, pythonw.exe
 #                            (this Python's) with Recorder.pyw.
 #   is_auto_launch()         GetApplicationAutoLaunch as a Background application: None when SteamVR is not running.
+#   acquire(kind, interface) / release()  OpenVR started once per process and shared (the full-body track in tracking.py
+#                            uses it too): VR_InitInternal2 with the first acquire, VR_ShutdownInternal with the last
+#                            release, so changing Start with SteamVR while recording leaves the track running.
 #   set_auto_launch(on)      On: manifest written, AddApplicationManifest (permanent), SetApplicationAutoLaunch(true).
 #                            Off: SetApplicationAutoLaunch(false), RemoveApplicationManifest, manifest deleted. As a
 #                            Utility application (starts SteamVR's server when needed). RuntimeError with SteamVR's error.
